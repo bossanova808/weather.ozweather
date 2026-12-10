@@ -90,12 +90,14 @@ def _find_station(ctx, xml):
     The cached station if it's reporting, else the nearest station that is
     """
     stations = [s for s in xml.iter('station') if _usable(s, ctx.now_utc)]
-    station_id = to_number(ctx.hint('bom_station_id'))
-    if station_id is not None:
+    for hint in ('observation_station_id', 'bom_station_id'):
+        station_id = to_number(ctx.hint(hint))
+        if station_id is None:
+            continue
         for station in stations:
             if to_number(station.get('bom-id')) == station_id:
                 return station
-        log.warning(f'Station {ctx.hint("bom_station_id")} is not reporting in the BOM FTP observations - using the nearest station')
+        log.warning(f'Station {ctx.hint(hint)} is not reporting in the BOM FTP observations')
     if not stations:
         return None
     return min(stations, key=lambda s: distance_km(ctx.latitude, ctx.longitude, float(s.get('lat')), float(s.get('lon'))))

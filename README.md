@@ -1,4 +1,4 @@
-Kodi Oz Weather
+Kodi OzWeather
 ===================================
 
 `weather.ozweather`

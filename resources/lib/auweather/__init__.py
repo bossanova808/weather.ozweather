@@ -21,7 +21,7 @@ Use only relative imports in here - the package is copied into other projects (e
 import datetime
 
 from .context import Context
-from .models import SECTIONS
+from .models import SECTIONS, DEFAULT_SECTIONS
 from .sources import SOURCES
 from .util import log, sun_times, uv_category
 
@@ -48,7 +48,7 @@ def _chains(order, sections):
     return chains
 
 
-def get_weather(latitude, longitude, hints=None, sources=None, sections=SECTIONS, http=None, now=None):
+def get_weather(latitude, longitude, hints=None, sources=None, sections=DEFAULT_SECTIONS, http=None, now=None):
     """
     Get the weather for a location.
 
@@ -56,7 +56,7 @@ def get_weather(latitude, longitude, hints=None, sources=None, sections=SECTIONS
     :param longitude: e.g. 144.913
     :param hints: the 'location' dict from a previous result, to skip the location lookups (optional)
     :param sources: the source ids to try, in order (default DEFAULT_ORDER) - e.g. ['bom_ftp'] to force one
-    :param sections: which sections to get (default all - see models.SECTIONS)
+    :param sections: which sections to get (default all but 'hourly' - see models.SECTIONS)
     :param http: an Http (or compatible) instance (optional)
     :param now: aware datetime to treat as now (for testing)
     :return: the weather dict - see models.py
@@ -109,6 +109,7 @@ def get_weather(latitude, longitude, hints=None, sources=None, sections=SECTIONS
             errors[source_id] = f"no {', '.join(missing)}"
 
     _complete_forecast(ctx, data.get('forecast'))
+    _complete_hourly(ctx, data.get('hourly'))
 
     location = dict(ctx.hints)
     location.update({'latitude': ctx.latitude, 'longitude': ctx.longitude, 'timezone': ctx.timezone_name,
@@ -136,6 +137,24 @@ def _complete_forecast(ctx, forecast):
             day['sunset'] = day.get('sunset') or sunset
         if day.get('uv_category') is None:
             day['uv_category'] = uv_category(day.get('uv_index'))
+
+
+def _complete_hourly(ctx, hourly):
+    """
+    Day or night for each hour, from sunrise/sunset at the location
+    """
+    if not hourly:
+        return
+    sun = {}
+    for hour in hourly['hours']:
+        if hour.get('is_night') is not None or hour.get('time') is None:
+            continue
+        local_date = hour['time'].astimezone(ctx.tz).date()
+        if local_date not in sun:
+            sun[local_date] = sun_times(local_date, ctx.latitude, ctx.longitude)
+        sunrise, sunset = sun[local_date]
+        if sunrise is not None:
+            hour['is_night'] = not (sunrise <= hour['time'] < sunset)
 
 
 def _attribution(filled_by):

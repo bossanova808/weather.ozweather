@@ -8,12 +8,12 @@ Weather data by Open-Meteo.com, licensed under CC BY 4.0 - free for non-commerci
 import datetime
 
 from ..icons import wmo_code_to_text_and_descriptor
-from ..models import new_day, new_observations
+from ..models import new_day, new_hour, new_observations
 from ..util import log, degrees_to_compass, from_unixtime, get_timezone, round_or_none, uv_category
 
 SOURCE_ID = 'open_meteo'
 NAME = 'Open-Meteo'
-PROVIDES = ('observations', 'forecast', 'uv_now')
+PROVIDES = ('observations', 'forecast', 'uv_now', 'hourly')
 ATTRIBUTION = 'Weather data by Open-Meteo.com (CC BY 4.0)'
 
 API_URL = 'https://api.open-meteo.com/v1/forecast'
@@ -51,7 +51,8 @@ def _get(ctx):
         'longitude': f'{ctx.longitude:.4f}',
         'current': 'temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,pressure_msl,'
                    'wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index',
-        'hourly': 'precipitation',
+        'hourly': 'precipitation,temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,'
+                  'weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,'
                  'uv_index_max,sunrise,sunset',
         'timezone': 'auto',
@@ -121,6 +122,45 @@ def _forecast(json, tz, today):
     return {'days': days, 'issued': None, 'region': None}
 
 
+# How many hours of the hourly forecast to keep
+HOURS = 72
+
+
+def _hourly(json, tz, now):
+    hourly = json.get('hourly') or {}
+    start_from = now.replace(minute=0, second=0, microsecond=0)
+    hours = []
+    for i, time in enumerate(hourly.get('time') or []):
+        time = from_unixtime(time, tz)
+        if time < start_from:
+            continue
+
+        def value(key):
+            values = hourly.get(key) or []
+            return values[i] if i < len(values) else None
+
+        rain = round_or_none(value('precipitation'), 1)
+        hours.append(new_hour(
+            time=time.astimezone(datetime.timezone.utc),
+            temp=round_or_none(value('temperature_2m'), 1),
+            feels_like=round_or_none(value('apparent_temperature'), 1),
+            humidity=round_or_none(value('relative_humidity_2m')),
+            wind_kmh=round_or_none(value('wind_speed_10m')),
+            wind_dir=degrees_to_compass(value('wind_direction_10m')),
+            gust_kmh=round_or_none(value('wind_gusts_10m')),
+            rain_chance=round_or_none(value('precipitation_probability')),
+            rain_min=rain,
+            rain_max=rain,
+            descriptor=wmo_code_to_text_and_descriptor(value('weather_code'))[1],
+            uv_index=round_or_none(value('uv_index')),
+        ))
+        if len(hours) == HOURS:
+            break
+    if not hours or all(hour['temp'] is None for hour in hours):
+        raise RuntimeError('No hourly forecast')
+    return {'hours': hours, 'issued': None}
+
+
 def _uv_now(json, tz):
     current = json.get('current') or {}
     index = round_or_none(current.get('uv_index'), 1)
@@ -139,7 +179,8 @@ def fetch(ctx, sections):
     results = {}
     for section, build in (('observations', lambda: _observations(json, tz, now)),
                            ('forecast', lambda: _forecast(json, tz, now.date())),
-                           ('uv_now', lambda: _uv_now(json, tz))):
+                           ('uv_now', lambda: _uv_now(json, tz)),
+                           ('hourly', lambda: _hourly(json, tz, now))):
         if section in sections:
             try:
                 results[section] = build()

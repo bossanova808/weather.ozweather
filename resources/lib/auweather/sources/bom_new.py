@@ -14,13 +14,13 @@ from urllib.parse import quote
 
 from ..http import HttpError
 from ..icons import bom_icon_code_to_descriptor
-from ..models import new_day, new_observations, new_warning
+from ..models import new_day, new_hour, new_observations, new_warning
 from ..util import (log, parse_time, mps_to_kmh, degrees_to_compass, first_not_none, parallel, round_or_none, to_number,
                     uv_category)
 
 SOURCE_ID = 'bom_new'
 NAME = 'BOM new API'
-PROVIDES = ('observations', 'forecast', 'warnings')
+PROVIDES = ('observations', 'forecast', 'warnings', 'hourly')
 ATTRIBUTION = 'Weather data from the Bureau of Meteorology'
 
 API_URL = 'https://api.bom.gov.au/apikey/v1'
@@ -44,6 +44,7 @@ TTL = {
     'place': 21600,
     'observations': 120,
     'daily': 600,
+    'hourly': 600,
     'texts': 900,
     'astro': 43200,
     'warnings': 120,
@@ -165,16 +166,24 @@ def _usable_observations(json, now_utc):
             and datetime.timedelta(minutes=-5) <= now_utc - observed <= MAX_OBSERVATIONS_AGE)
 
 
-def latest_observations(http, hierarchy, now_utc):
+def _station_number(station_id):
+    text = str(station_id or '').strip()
+    return str(int(text)) if text.isdigit() else text
+
+
+def latest_observations(http, hierarchy, now_utc, preferred_station_id=None):
     """
-    The latest observations from the place's nearest station - or, if it has none usable (e.g. it's down), from the
-    first of its nearby stations that does.
+    The latest observations from the place's nearest station (or the preferred station, if one is given) - or, if it
+    has none usable (e.g. it's down), from the first of the place's nearby stations that does.
 
     :return: (observations json, the station used) - raises if there are none usable
     """
     nearest = hierarchy['nearest']
     nearby = [s for s in (hierarchy.get('nearby') or []) if isinstance(s, dict) and s.get('id')]
     candidates = [nearest] + [s for s in nearby if str(s['id']) != str(nearest['id'])][:MAX_NEARBY_STATIONS]
+    preferred = _station_number(preferred_station_id)
+    if preferred:
+        candidates = [{'id': preferred, 'name': f'station {preferred}'}] + [s for s in candidates if _station_number(s['id']) != preferred]
 
     for station in candidates:
         try:
@@ -186,13 +195,13 @@ def latest_observations(http, hierarchy, now_utc):
             log.warning(f"No observations from station {station.get('name')} ({station['id']}) - HTTP 404")
             continue
         if _usable_observations(json, now_utc):
-            if station is not nearest:
+            if station is not candidates[0]:
                 log.info(f"Using observations from nearby station {station.get('name')} ({station['id']}), "
-                         f"as the nearest station {nearest.get('name')} ({nearest['id']}) has none usable")
+                         f"as station {candidates[0].get('name')} ({candidates[0]['id']}) has none usable")
             return json, station
         log.warning(f"Observations from station {station.get('name')} ({station['id']}) are missing or stale")
 
-    raise RuntimeError(f"No usable observations from station {nearest.get('name')} ({nearest['id']}) or its nearby stations")
+    raise RuntimeError(f"No usable observations from station {candidates[0].get('name')} ({candidates[0]['id']}) or the nearby stations")
 
 
 def _observations(json, station):
@@ -337,6 +346,81 @@ def _forecast(ctx, place, daily_json, precis_json, text_jsons, astro_json):
     }
 
 
+# HOURLY
+
+# How many hours of the hourly forecast to keep
+HOURS = 72
+
+
+def _rain_range(precip):
+    """
+    (min, max) rain in mm - the 75% chance amount at least, up to the 25% chance amount (as the BOM website shows)
+    """
+    high = first_not_none(precip.get('exceeding_25percentchance_total_mm'), precip.get('exceeding_50percentchance_total_mm'))
+    if high is None:
+        return None, None
+    low = first_not_none(precip.get('exceeding_75percentchance_total_mm'), 0)
+    return max(0, int(to_number(low) // 1)), max(0, round_or_none(high))
+
+
+def _hourly_rain_range(precip, hours):
+    """
+    (min, max) rain in mm for one hour of a forecast period of this many hours - the period's range spread evenly
+    across its hours, to 1 decimal place
+    """
+    high = to_number(first_not_none(precip.get('exceeding_25percentchance_total_mm'), precip.get('exceeding_50percentchance_total_mm')))
+    if high is None:
+        return None, None
+    low = to_number(first_not_none(precip.get('exceeding_75percentchance_total_mm'), 0)) or 0
+    hours = max(1, hours)
+    return max(0, round(low / hours, 1)), max(0, round(high / hours, 1))
+
+
+def _hourly(ctx, hourly_json, three_hourly_json):
+    """
+    The 1 hourly forecast (temperature, wind etc.), with the rain & weather from the 3 hourly forecast period
+    each hour is in (its rain amounts spread across the period's hours)
+    """
+    periods = []
+    for day in (three_hourly_json or {}).get('fcst') or []:
+        for period in day.get('3hourly') or []:
+            start, end = parse_time(period.get('start_time_utc')), parse_time(period.get('end_time_utc'))
+            if start and end:
+                periods.append((start, end, (period.get('atm') or {}).get('surf_air') or {}))
+    period_hours = {(start, end): round((end - start).total_seconds() / 3600) for start, end, _ in periods}
+
+    start_from = ctx.now_utc.replace(minute=0, second=0, microsecond=0)
+    hours = []
+    for day in (hourly_json or {}).get('fcst') or []:
+        for item in day.get('1hourly') or []:
+            time = parse_time(item.get('time_utc'))
+            if time is None or time < start_from:
+                continue
+            surf_air = (item.get('atm') or {}).get('surf_air') or {}
+            wind = surf_air.get('wind') or {}
+            start, end, period = next(((start, end, air) for start, end, air in periods if start <= time < end), (None, None, {}))
+            precip = period.get('precip') or {}
+            rain_min, rain_max = _hourly_rain_range(precip, period_hours.get((start, end), 3))
+            hours.append(new_hour(
+                time=time,
+                temp=round_or_none(surf_air.get('temp_cel'), 1),
+                feels_like=round_or_none(surf_air.get('temp_apparent_cel'), 1),
+                humidity=round_or_none(surf_air.get('hum_relative_percent')),
+                wind_kmh=mps_to_kmh(wind.get('speed_10m_avg_mps')),
+                wind_dir=degrees_to_compass(wind.get('dirn_10m_deg_t')),
+                gust_kmh=mps_to_kmh(wind.get('gust_speed_10m_max_mps')),
+                rain_chance=round_or_none(first_not_none(precip.get('precip_any_probability_percent'), precip.get('any_probability_percent'))),
+                rain_min=rain_min,
+                rain_max=rain_max,
+                descriptor=bom_icon_code_to_descriptor((period.get('weather') or {}).get('icon_code')),
+                uv_index=round_or_none((surf_air.get('radiation') or {}).get('uv_clear_sky_code')),
+            ))
+    hours.sort(key=lambda hour: hour['time'])
+    if not hours:
+        raise RuntimeError('No hourly forecast')
+    return {'hours': hours[:HOURS], 'issued': parse_time(((hourly_json or {}).get('meta') or {}).get('issue_time_utc'))}
+
+
 # WARNINGS
 
 def _warnings(json, now_utc):
@@ -378,7 +462,7 @@ def fetch(ctx, sections):
              f"station {hierarchy['nearest'].get('name')} ({hierarchy['nearest']['id']}), precis area {ctx.hint('precis_aac')}")
 
     def get_observations():
-        json, station = latest_observations(http, hierarchy, ctx.now_utc)
+        json, station = latest_observations(http, hierarchy, ctx.now_utc, ctx.hint('observation_station_id'))
         return _observations(json, station)
 
     def get_forecast():
@@ -407,7 +491,17 @@ def fetch(ctx, sections):
         lat = Decimal(str(latitude)).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
         return _warnings(_get(http, 'warnings/list', {'area_type': 'coordinate', 'area_code': f'{lon},{lat}'}, TTL['warnings']), ctx.now_utc)
 
-    getters = {'observations': get_observations, 'forecast': get_forecast, 'warnings': get_warnings}
+    def get_hourly():
+        params = {'timezone': ctx.timezone_name}
+        done = parallel({
+            'hourly': lambda: _get(http, f"forecasts/1hourly/{grid['x']}/{grid['y']}", params, TTL['hourly']),
+            '3hourly': lambda: _optional(http, '3 hourly forecast', f"forecasts/3hourly/{grid['x']}/{grid['y']}", params, TTL['hourly']),
+        })
+        if isinstance(done['hourly'], Exception):
+            raise done['hourly']
+        return _hourly(ctx, done['hourly'], done['3hourly'])
+
+    getters = {'observations': get_observations, 'forecast': get_forecast, 'warnings': get_warnings, 'hourly': get_hourly}
     results = {}
     for section, result in parallel({s: getters[s] for s in sections if s in getters}).items():
         if isinstance(result, Exception):

@@ -138,7 +138,7 @@ def clear_properties():
             clear_property(WEATHER_WINDOW, 'Daily.%i.ShortDay' % count)
 
     except Exception:
-        Logger.error("********** Oz Weather Couldn't clear all the properties, sorry!!")
+        Logger.error("********** OzWeather Couldn't clear all the properties, sorry!!")
 
 
 # noinspection PyShadowingNames
