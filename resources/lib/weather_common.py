@@ -1,97 +1,65 @@
 # -*- coding: utf-8 -*-
 """
-Shared helpers for the weather data sources (the BOM's new API, the BOM's FTP products, and Open-Meteo).
-
-Each source converts its data to the simple 'normalised' observations and forecast day dicts below,
-then build_weather_data() turns those into the same Kodi weather window labels the BOM's classic API has
-always set (see bom_forecast.py), so skins see the same labels whichever source is in use.
-
-Normalised observations (all values may be None, except temp):
-    {'temp', 'feels_like', 'humidity', 'wind_kmh', 'wind_dir', 'gust_kmh', 'rain_since_9am',
-     'dew_point', 'pressure', 'station', 'time' (aware datetime)}
-
-Normalised forecast days (a list starting with today, all values may be None):
-    {'date' (aware local datetime, midnight), 'short_text', 'extended_text', 'descriptor' (a Store.WEATHER_CODES key),
-     'temp_max', 'temp_min', 'rain_chance', 'rain_min', 'rain_max', 'uv_index', 'uv_start', 'uv_end' (aware datetimes),
-     'sunrise', 'sunset' (aware datetimes), 'fire_danger'}
+Turns the weather from the auweather library (see auweather/models.py) into the Kodi weather window labels
+OzWeather has always set (originally from the BOM's classic API), so skins see the same labels whichever
+source the data came from.
 """
 
 import datetime
 import math
+import time
 
 from bossanova808.logger import Logger
 from resources.lib.store import Store
-# noinspection PyPackages
-from .bom.bom_forecast import set_key, set_keys
 
-# The BOM's forecast icon codes (new API icon_code, and forecast_icon_code in the FTP XML products)
-# See http://www.bom.gov.au/schema/v1.7/product.xsd - mapped to Store.WEATHER_CODES descriptors
-# (3, partly cloudy, maps to mostly_sunny to match the icon the classic API has always given it)
-BOM_ICON_CODE_TO_DESCRIPTOR = {
-    1: 'sunny',
-    2: 'clear',
-    3: 'mostly_sunny',
-    4: 'cloudy',
-    6: 'hazy',
-    8: 'light_rain',
-    9: 'windy',
-    10: 'fog',
-    11: 'shower',
-    12: 'rain',
-    13: 'hazy',
-    14: 'frost_then_sunny',
-    15: 'snow',
-    16: 'storm',
-    17: 'light_shower',
-    18: 'heavy_showers',
-    19: 'storm',
+# noinspection PyPackages
+from .auweather.util import round_or_none, uv_category
+
+# auweather's weather descriptors -> Store.WEATHER_CODES descriptors, where they differ
+# (partly cloudy shows the icon the classic API always gave it)
+DESCRIPTORS = {
+    'partly_cloudy': 'mostly_sunny',
+    'dusty': 'hazy',
+    'frost': 'frost_then_sunny',
+    'heavy_shower': 'heavy_showers',
+    'tropical_cyclone': 'storm',
 }
 
-COMPASS_POINTS = ('N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW')
 
-GEOHASH_BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz'
-
-
-def bom_icon_code_to_descriptor(icon_code):
-    try:
-        return BOM_ICON_CODE_TO_DESCRIPTOR.get(int(icon_code))
-    except (TypeError, ValueError):
-        return None
-
-
-def degrees_to_compass(degrees):
-    if degrees is None:
-        return None
-    return COMPASS_POINTS[int((float(degrees) + 11.25) // 22.5) % 16]
-
-
-def mps_to_kmh(speed):
-    return None if speed is None else round(speed * 3.6)
-
-
-def first_not_none(*values):
-    for value in values:
-        if value is not None:
-            return value
-    return None
-
-
-def to_number(value):
+def set_key(weather_data, index, key, value):
     """
-    Return a float from a number or a numeric string (e.g. '17.2', '5%'), or None
+    Set a key - for old and new weather label support
     """
-    if value is None:
-        return None
-    try:
-        return float(str(value).strip().rstrip('%'))
-    except ValueError:
-        return None
+
+    if value == "":
+        return
+
+    value = str(value)
+
+    if index == 0:
+        weather_data['Current.' + key] = value.strip()
+    weather_data['Day' + str(index) + '.' + key] = value.strip()
+    weather_data['Daily.' + str(index + 1) + '.' + key] = value.strip()
 
 
-def round_or_none(value, digits=None):
-    if value is None:
-        return None
-    return round(value, digits) if digits else int(round(value))
+def set_keys(weather_data, index, keys, value):
+    """
+    Set a group of keys at once - for old and new weather label support
+    """
+    if value == "":
+        return
+
+    for key in keys:
+        set_key(weather_data, index, key, value)
+
+
+def utc_str_to_local_str(utc_str, utc_format='%Y-%m-%dT%H:%M:%SZ', local_format='%I:%M%p'):
+    """
+    Given a UTC time string, return the (system) local time in the given format, e.g. '3:20pm'
+    (time.strptime, as datetime.strptime has a long-standing bug in embedded Pythons - https://forum.kodi.tv/showthread.php?tid=112916)
+    """
+    utc = datetime.datetime(*(time.strptime(utc_str, utc_format)[0:6]), tzinfo=datetime.timezone.utc)
+    return utc.astimezone().strftime(local_format).lstrip('0').lower()
 
 
 def local_time_str(dt, tz):
@@ -103,124 +71,32 @@ def local_time_str(dt, tz):
     return dt.astimezone(tz).strftime('%I:%M%p').lstrip('0').lower()
 
 
-def parse_utc(utc_str):
+def warnings_text(warnings, location_name, now):
     """
-    Parse '2026-12-09T23:20:00Z' (or with fractional seconds/offsets) to an aware datetime, or None
+    Current warnings (auweather's), formatted for the extended outlook - marine warnings (e.g. a 'Marine Wind Warning'
+    for the whole Victorian coast) aren't useful for a land location, so are left out
     """
-    if not utc_str:
-        return None
-    try:
-        text = str(utc_str).replace('Z', '+00:00')
-        if '.' in text:
-            # Strip fractional seconds - fromisoformat in older Pythons is fussy about them
-            head, _, tail = text.partition('.')
-            offset = tail[next((i for i, c in enumerate(tail) if c in '+-'), len(tail)):]
-            text = head + offset
-        dt = datetime.datetime.fromisoformat(text)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=datetime.timezone.utc)
-        return dt
-    except ValueError:
-        Logger.warning(f"Could not parse time [{utc_str}]")
-        return None
-
-
-def distance_km(lat1, lon1, lat2, lon2):
-    lat1, lon1, lat2, lon2 = map(math.radians, (lat1, lon1, lat2, lon2))
-    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
-    return 6371 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-
-
-def geohash_decode(geohash):
-    """
-    Return (latitude, longitude) of the centre of a geohash, or None
-    """
-    if not geohash:
-        return None
-    lat_range, lon_range = [-90.0, 90.0], [-180.0, 180.0]
-    is_lon = True
-    for char in geohash.lower():
-        if char not in GEOHASH_BASE32:
-            return None
-        bits = GEOHASH_BASE32.index(char)
-        for shift in range(4, -1, -1):
-            bit = (bits >> shift) & 1
-            target = lon_range if is_lon else lat_range
-            mid = (target[0] + target[1]) / 2
-            if bit:
-                target[0] = mid
-            else:
-                target[1] = mid
-            is_lon = not is_lon
-    return (lat_range[0] + lat_range[1]) / 2, (lon_range[0] + lon_range[1]) / 2
-
-
-def geohash_encode(latitude, longitude, precision=7):
-    """
-    Return the geohash for a latitude & longitude (the BOM's classic API used 7 character geohashes)
-    """
-    lat_range, lon_range = [-90.0, 90.0], [-180.0, 180.0]
-    geohash, bits, bit_count, is_lon = "", 0, 0, True
-    while len(geohash) < precision:
-        target, value = (lon_range, longitude) if is_lon else (lat_range, latitude)
-        mid = (target[0] + target[1]) / 2
-        bits <<= 1
-        if value >= mid:
-            bits |= 1
-            target[0] = mid
-        else:
-            target[1] = mid
-        is_lon = not is_lon
-        bit_count += 1
-        if bit_count == 5:
-            geohash += GEOHASH_BASE32[bits]
-            bits, bit_count = 0, 0
-    return geohash
-
-
-def sun_times(local_midnight, latitude, longitude):
-    """
-    Calculate sunrise & sunset (aware datetimes) for the given local date, using the NOAA approximations.
-    (Accurate to within a minute or two - only used when the data source doesn't supply them)
-
-    :param local_midnight: aware datetime of local midnight on the day in question
-    """
-    try:
-        day_of_year = local_midnight.timetuple().tm_yday
-        gamma = 2 * math.pi / 365 * (day_of_year - 1)
-        equation_of_time = 229.18 * (0.000075 + 0.001868 * math.cos(gamma) - 0.032077 * math.sin(gamma)
-                                     - 0.014615 * math.cos(2 * gamma) - 0.040849 * math.sin(2 * gamma))
-        declination = (0.006918 - 0.399912 * math.cos(gamma) + 0.070257 * math.sin(gamma)
-                       - 0.006758 * math.cos(2 * gamma) + 0.000907 * math.sin(2 * gamma)
-                       - 0.002697 * math.cos(3 * gamma) + 0.00148 * math.sin(3 * gamma))
-        lat = math.radians(latitude)
-        cos_hour_angle = (math.cos(math.radians(90.833)) / (math.cos(lat) * math.cos(declination))
-                          - math.tan(lat) * math.tan(declination))
-        if not -1 <= cos_hour_angle <= 1:
-            return None, None
-        hour_angle = math.degrees(math.acos(cos_hour_angle))
-        utc_midnight = datetime.datetime(local_midnight.year, local_midnight.month, local_midnight.day, tzinfo=datetime.timezone.utc)
-        sunrise_minutes = 720 - 4 * (longitude + hour_angle) - equation_of_time
-        sunset_minutes = 720 - 4 * (longitude - hour_angle) - equation_of_time
-        return (utc_midnight + datetime.timedelta(minutes=sunrise_minutes),
-                utc_midnight + datetime.timedelta(minutes=sunset_minutes))
-    except Exception as inst:
-        Logger.warning(f"Could not calculate sunrise/sunset: {inst}")
-        return None, None
-
-
-def uv_category(uv_index):
-    if uv_index is None:
-        return None
-    if uv_index < 3:
-        return 'Low'
-    if uv_index < 6:
-        return 'Moderate'
-    if uv_index < 8:
-        return 'High'
-    if uv_index < 11:
-        return 'Very High'
-    return 'Extreme'
+    text = ""
+    for warning in warnings or []:
+        if warning.get('marine') or not warning.get('title'):
+            continue
+        expires = warning.get('expires')
+        if expires and expires < now:
+            continue
+        title = warning['title']
+        if warning.get('sub_title'):
+            title = f"{title} - {warning['sub_title']}"
+        expiry_text = ""
+        if expires:
+            local_expiry = expires.astimezone(now.tzinfo)
+            expiry_text = local_expiry.strftime('%I:%M%p').lstrip('0').lower()
+            if local_expiry.date() != now.date():
+                expiry_text = local_expiry.strftime('%d/%m ') + expiry_text
+            expiry_text = f' (expires {expiry_text})'
+        text += f'- {title}{expiry_text}\n'
+    if text:
+        text = f"[B]Major Warnings[/B], current for {location_name}:\n" + text
+    return text
 
 
 def now_and_later(days, now):
@@ -259,7 +135,7 @@ def _icon_code(day, is_night):
     """
     Prefer the short text as the icon descriptor where it is one (as the classic code does), else the descriptor
     """
-    descriptor = day.get('descriptor')
+    descriptor = DESCRIPTORS.get(day.get('descriptor'), day.get('descriptor'))
     if day.get('short_text'):
         from_short_text = day['short_text'].lower().replace(' ', '_').replace('.', '').strip()
         if from_short_text in Store.WEATHER_CODES:
@@ -283,8 +159,8 @@ def build_weather_data(observations, days, tz, now, warnings_text="", region="",
     """
     Build the Kodi weather window labels from normalised observations and forecast days.
 
-    :param observations: normalised observations (see module docstring)
-    :param days: normalised forecast days, starting with today
+    :param observations: auweather's observations (temp may be "" if there are none)
+    :param days: auweather's forecast days, starting with today
     :param tz: the location's (pytz) timezone
     :param now: aware datetime, now
     :param warnings_text: any current major warnings, formatted for the extended outlook
@@ -307,7 +183,7 @@ def build_weather_data(observations, days, tz, now, warnings_text="", region="",
     weather_data['ForecastRegion'] = (region or "").title()
     weather_data['ForecastType'] = (forecast_type or "").title()
 
-    # See bom_forecast.py - OzW_ versions of the labels avoid Kodi's numeric 'magic' on the standard labels
+    # OzW_ versions of the labels avoid Kodi's numeric 'magic' on the standard labels
     weather_data['Current.Temperature'] = temp
     weather_data['Current.Ozw_Temperature'] = temp
     humidity = round_or_none(observations.get('humidity'))
@@ -326,8 +202,8 @@ def build_weather_data(observations, days, tz, now, warnings_text="", region="",
     weather_data['Current.Precipitation'] = weather_data['Current.RainSince9'] = 0 if rain_since_9am is None else rain_since_9am
 
     feels_like = observations.get('feels_like')
-    if feels_like is None and humidity is not None and wind_kmh is not None:
-        # Australian Apparent Temperature (as bom_forecast.py)
+    if feels_like is None and isinstance(temp, (int, float)) and humidity is not None and wind_kmh is not None:
+        # Australian Apparent Temperature
         water_vapour_pressure = (humidity / 100) * 6.105 * math.exp((17.27 * temp) / (237.7 + temp))
         feels_like = round(temp + (0.33 * water_vapour_pressure) - (0.70 * wind_kmh / 3.6) - 4.00, 1)
     if feels_like is None:
@@ -382,7 +258,7 @@ def build_weather_data(observations, days, tz, now, warnings_text="", region="",
         set_keys(weather_data, i, ["OutlookIcon", "ConditionIcon"], f'{icon_code}.png')
         set_keys(weather_data, i, ["FanartCode"], icon_code)
 
-        # Today's max (or min) may not be given at some times of day - use the now/later values, as bom_forecast.py
+        # Today's max (or min) may not be given at some times of day - use the now/later values
         temp_max, temp_min = day.get('temp_max'), day.get('temp_min')
         if i == 0 and temp_max is None:
             temp_max = now_value if now_label == "Tomorrow's Max" else later_value if later_label == "Tomorrow's Max" else None

@@ -6,10 +6,9 @@ from bossanova808.utilities import get_setting
 from bossanova808.logger import Logger
 
 # noinspection PyPackages
-from .weather_common import geohash_decode, geohash_encode
+from .auweather.util import geohash_decode, geohash_encode
 
-# Details looked up from the BOM's new API, and cached in the settings, so a location keeps working via the BOM's
-# FTP products (which need the precis area & station) even if the new API is down.
+# Details OzWeather 2.9.9 cached in the settings (now kept as hints - see weather_data.py).
 # Cleared whenever a location is (re)chosen in the settings.
 CACHED_KEYS = ['BOMPlaceID', 'BOMPrecisAAC', 'BOMStationID', 'BOMTimezone', 'BOMState']
 
@@ -20,6 +19,7 @@ class LocationSettings:
     """
 
     def __init__(self, index):
+        self.index = str(index)
         self.prefix = f'Location{index}'
 
     def get(self, key):
@@ -32,8 +32,11 @@ class LocationSettings:
             ADDON.setSetting(self.prefix + key, value)
 
     def clear_cache(self):
+        # noinspection PyPackages
+        from .weather_data import forget_hints
         for key in CACHED_KEYS:
             self.set(key, "")
+        forget_hints(self.index)
 
     @property
     def display_name(self):

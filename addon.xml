@@ -25,7 +25,8 @@
 		</assets>
 		<news>v3.0.0
 - Use the BOM's new API, as the BOM has blocked the classic API (existing locations switch over automatically)
-- Fall back to the classic API, then the BOM's FTP products, then Open-Meteo - a note shows under the radar when a fallback is in use
+- Fall back to the classic API, then the BOM's FTP products, then Open-Meteo (each part of the data separately) - a note shows under the radar when a fallback is in use
+- Faster updates (caching, parallel requests)
 - Location search uses the new API
 - New Troubleshooting setting to force a specific weather data source
 - Extended features (radar etc.) now on by default

@@ -17,24 +17,11 @@ from .abc.abc_video import get_abc_weather_video_link
 # noinspection PyPackages
 from .bom.bom_radar import build_images
 # noinspection PyPackages
-from .bom.bom_forecast import bom_forecast, utc_str_to_local_str
+from .weather_common import utc_str_to_local_str
 # noinspection PyPackages
-from .bom.bom_new_api import bom_new_api_forecast
-# noinspection PyPackages
-from .bom.bom_ftp import bom_ftp_forecast
-# noinspection PyPackages
-from .open_meteo import open_meteo_forecast
+from .weather_data import get_weather_data
 # noinspection PyPackages
 from .location_settings import LocationSettings
-
-# The weather data sources, in the order they are tried, with the note shown (e.g. under the radar)
-# when that source is in use - no note for the BOM's new API, as that's the normal source
-WEATHER_SOURCES = [
-    ('bom_new', 'BOM new API', ""),
-    ('bom_classic', 'BOM classic API', "(via BOM - classic)"),
-    ('bom_ftp', 'BOM FTP', "(via BOM - FTP)"),
-    ('open_meteo', 'Open-Meteo', "(via Open-Meteo fallback)"),
-]
 
 
 def clear_properties():
@@ -154,47 +141,6 @@ def clear_properties():
         Logger.error("********** Oz Weather Couldn't clear all the properties, sorry!!")
 
 
-def get_weather_data(location):
-    """
-    Get the weather data from the first source that works - the BOM's new API, then the classic API, the FTP products,
-    and finally Open-Meteo.
-
-    :param location: LocationSettings
-    :return: (weather_data dict, source id, source note), or (None, None, None) if no source worked
-    """
-    # Troubleshooting - the user can force a specific source (0 = automatic, else 1 - 4 = the sources, in order)
-    try:
-        forced = int(get_setting('ForceDataSource') or 0)
-    except ValueError:
-        forced = 0
-    sources = WEATHER_SOURCES
-    if 1 <= forced <= len(WEATHER_SOURCES):
-        sources = [WEATHER_SOURCES[forced - 1]]
-        Logger.warning(f'Weather data source forced to {sources[0][1]} (see the Troubleshooting settings)')
-
-    for source, description, note in sources:
-        Logger.info(f'Trying {description} for {location.display_name}')
-        try:
-            if source == 'bom_new':
-                weather_data = bom_new_api_forecast(location)
-            elif source == 'bom_classic':
-                weather_data = bom_forecast(location.geohash) if location.geohash else None
-            elif source == 'bom_ftp':
-                weather_data = bom_ftp_forecast(location)
-            else:
-                weather_data = open_meteo_forecast(location)
-        except Exception as inst:
-            Logger.error(f'Error getting weather data from {description}: {inst}')
-            weather_data = None
-        if weather_data:
-            Logger.info(f'Using weather data from {description}')
-            if forced:
-                note = f"(forced: {description})"
-            return weather_data, source, note
-        Logger.warning(f'No weather data from {description}')
-    return None, None, None
-
-
 # noinspection PyShadowingNames
 def forecast(location, radar_code):
     """
@@ -252,7 +198,7 @@ def forecast(location, radar_code):
             set_property(WEATHER_WINDOW, 'RadarOldest', time_oldest)
             set_property(WEATHER_WINDOW, 'RadarNewest', time_newest)
 
-    # Get all the weather & forecast data, from the first source that works
+    # Get all the weather & forecast data (each part from the first source that has it - see weather_data.py)
     weather_data, source, source_note = get_weather_data(location)
 
     # At this point, we should have _something_ - if not, log the issue, and we're done...
@@ -315,7 +261,7 @@ def get_weather():
         Logger.warning(f"Radar code: transforming [{radar}] to: [{split_code[-1]}]")
         radar = split_code[-1]
 
-    if not location.display_name or not (geohash or location.get('BOMPlaceID')):
+    if not location.display_name or not location.coordinates:
         Logger.error("No location set - can't retrieve weather data!")
         return
 

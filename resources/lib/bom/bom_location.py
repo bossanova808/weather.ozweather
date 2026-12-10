@@ -1,4 +1,3 @@
-import requests
 import sys
 import xbmc
 import xbmcgui
@@ -10,87 +9,41 @@ if not xbmc.getUserAgent():
     sys.path.insert(0, '../../..')
     sys.path.insert(0, '../../../../script.module.bossanova808/resources/lib')
 
-from resources.lib.store import Store
 from resources.lib.bom.bom_radar import closest_radar_to_lat_lon
-from resources.lib.bom.bom_new_api import search_places
+from resources.lib.weather_data import search_locations
 from resources.lib.location_settings import LocationSettings
 from bossanova808.constants import ADDON, ADDON_NAME, TRANSLATE
 from bossanova808.logger import Logger
 
 
-def get_bom_places_for(text):
+def get_places_for(text):
     """
-    Return a list of locations matching the given text, from the BOM's new API
-    Each is a dict with the display name, place ID, latitude & longitude (and no geohash)
+    Places matching the given text (from the BOM's new API, else the classic API, else Open-Meteo's geocoding)
+    Each is a dict with the display name (e.g. 'Ascot Vale, VIC 3032 (o2141205888)'), BOM place ID (new API) or
+    geohash (classic API), latitude & longitude
     """
     places = []
-    for place in search_places(text):
-        coordinate = place.get('coordinate') or {}
-        if coordinate.get('latitude') is None or coordinate.get('longitude') is None:
+    for place in search_locations(text):
+        if place.get('latitude') is None or place.get('longitude') is None:
             continue
-        state = place.get('state')
-        state = state.get('abbrev') if isinstance(state, dict) else state
-        postcode = place.get('postcode')
-        if isinstance(postcode, dict):
-            postcode = postcode.get('name')
-        postcode = f" {postcode}" if postcode else ""
+        place_id = place.get('bom_place_id') or ""
+        geohash = place.get('geohash') or ""
+        postcode = f" {place['postcode']}" if place.get('postcode') else ""
+        identifier = f" ({place_id or geohash})" if (place_id or geohash) else ""
         places.append({
-            'name': f'{place.get("name")}, {state}{postcode} ({place["id"]})',
-            'place_id': place['id'],
-            'geohash': "",
-            'latitude': coordinate['latitude'],
-            'longitude': coordinate['longitude'],
-        })
-    return places
-
-
-def get_classic_bom_places_for(text):
-    """
-    As get_bom_places_for, but from the BOM's classic API (each with a geohash, and no place ID)
-    """
-    locations, location_geohashes = get_bom_locations_for(text)
-    places = []
-    for location, geohash in zip(locations, location_geohashes):
-        location_info = requests.get(f'{Store.BOM_API_LOCATIONS_URL}/{geohash}', timeout=15).json()['data']
-        places.append({
-            'name': location,
-            'place_id': "",
+            'name': f"{place.get('name')}, {place.get('state') or ''}{postcode}{identifier}",
+            'place_id': place_id,
             'geohash': geohash,
-            'latitude': location_info['latitude'],
-            'longitude': location_info['longitude'],
+            'latitude': place['latitude'],
+            'longitude': place['longitude'],
         })
     return places
-
-
-def get_bom_locations_for(text):
-    """
-    Return list of location names and geohashes the match the given text (classic API)
-    """
-
-    locations = []
-    location_geohashes = []
-
-    try:
-        r = requests.get(Store.BOM_API_LOCATIONS_URL, params={'search': text}, timeout=15)
-        for result in r.json()['data']:
-            Logger.debug(result)
-            locations.append(f'{result["name"]}, {result["state"]} {result["postcode"]} ({result["geohash"]})')
-            location_geohashes.append(result["geohash"])
-        Logger.debug(locations)
-        Logger.debug(location_geohashes)
-
-        return locations, location_geohashes
-
-    except Exception as inst:
-        Logger.error(f'Exception getting locations from {Store.BOM_API_LOCATIONS_URL} for search term {text}')
-        Logger.error(str(inst))
-        raise
 
 
 def find_bom_location():
     """
     Find BOM locations when the user inputs a postcode or suburb
-    Searches with the BOM's new API (or the classic API, if the new one fails), and saves the chosen result,
+    Searches with the BOM's new API (or the classic API, or Open-Meteo, if it fails), and saves the chosen result,
     e.g. 'Ascot Vale, VIC (o2141205888)' with its place ID (new API) or geohash (classic API), latitude & longitude
     """
     keyboard = xbmc.Keyboard('', TRANSLATE(32195), False)
@@ -101,10 +54,10 @@ def find_bom_location():
 
         Logger.info("Doing locations search for " + text)
         try:
-            places = get_bom_places_for(text)
+            places = get_places_for(text)
         except Exception as inst:
-            Logger.error(f'Error searching the BOM new API for locations matching {text}: {inst} - trying the classic API')
-            places = get_classic_bom_places_for(text)
+            Logger.error(f'Error searching for locations matching {text}: {inst}')
+            places = []
 
         # Now get them to choose an actual location from the returned matched
         dialog = xbmcgui.Dialog()
@@ -143,25 +96,5 @@ if __name__ == "__main__":
     places_to_test = ['3032', 'ascot vale', 'MYRTLE BANK', 'no_results']
     for place in places_to_test:
         Logger.info(f'Testing location term "{place}"')
-        get_bom_places_for(place)
+        get_places_for(place)
         Logger.info('')
-
-"""
-{
-    "data": {
-        "geohash": "r659gg5", 
-        "has_wave": true, 
-        "id": "Gosford-r659gg5", 
-        "latitude": -33.42521667480469, 
-        "longitude": 151.3414764404297, 
-        "marine_area_id": "NSW_MW009", 
-        "name": "Gosford", 
-        "state": "NSW", 
-        "tidal_point": "NSW_TP036", 
-        "timezone": "Australia/Sydney"
-    }, 
-    "metadata": {
-        "response_timestamp": "2021-04-28T04:50:20Z"
-    }
-}
-"""
