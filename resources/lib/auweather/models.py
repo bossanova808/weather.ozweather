@@ -47,6 +47,8 @@ HINT_KEYS = (
     'state',                # e.g. 'VIC'
     'timezone',             # e.g. 'Australia/Melbourne'
     'bom_place_id',         # the BOM new API place, e.g. 'o2141205888'
+    'bom_coordinate_grid',  # the forecast grid cell at the coordinates, e.g. {'x': 552, 'y': 144, 'timezone': ...,
+                            # 'preferred': False} - preferred over the place's own if the place is far away
     'bom_station_id',       # the nearest BOM observations station, e.g. '86038'
     'precis_aac',           # the precis (town) forecast area, e.g. 'VIC_PT042'
     'public_district_aac',  # the forecast district, e.g. 'VIC_PW007'

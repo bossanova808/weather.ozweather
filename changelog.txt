@@ -1,4 +1,4 @@
-v3.0.0 (2026-12-10)
+v3.0.0 (2026-12-11)
 - Use the BOM's new API (api.bom.gov.au), as the BOM has blocked the classic API (api.weather.bom.gov.au).  Existing locations are switched over automatically
 - Weather data now comes from the BOM's new API, then the classic API, then the BOM's FTP products, then Open-Meteo (when none of the BOM's sources are available) - each part (observations, forecast, warnings) separately, so e.g. if just the new API's observations fail, they come from the FTP products.  A note (WeatherSourceNote) shows when a fallback is in use, e.g. '(via BOM FTP)' or '(observations via BOM FTP)'
 - The BOM FTP fallback works from just the location's coordinates, and includes the extended forecast text, fire danger and UV

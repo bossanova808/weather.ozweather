@@ -50,6 +50,10 @@ TTL = {
     'warnings': 120,
 }
 
+# A place found from coordinates, but further than this from them, isn't used for the forecast - the grid cell at the
+# coordinates is (as the BOM website does)
+MAX_PLACE_GRID_DISTANCE_M = 12000
+
 # Observations older than this are unusable (the station may have stopped reporting)
 MAX_OBSERVATIONS_AGE = datetime.timedelta(minutes=60)
 # How many nearby stations to try, if the nearest station has no usable observations
@@ -100,7 +104,11 @@ def search(http, text, limit=20):
 
 def place_at(http, latitude, longitude):
     """
-    The BOM place ID at the given coordinates (as the BOM website's 'use my location' does)
+    The BOM place at the given coordinates (as the BOM website's 'use my location' does).  The place may be some way
+    off, so the forecast grid cell at the coordinates themselves is returned too.
+
+    :return: (place ID, {x, y, timezone, preferred} for the coordinates' grid cell, or None if not given) -
+        preferred if the place is too far away for its own grid cell to be the better forecast
     """
     json = _get(http, 'locations/places/search', {
         'coordinate': f'"{longitude:.3f},{latitude:.3f}"',
@@ -111,8 +119,19 @@ def place_at(http, latitude, longitude):
     place = json.get('place') or {}
     if not place.get('id'):
         raise RuntimeError(f'No BOM place found at {latitude},{longitude}')
-    log.info(f"BOM place at {latitude},{longitude} is {place.get('name')} ({place['id']})")
-    return place['id']
+    distance = to_number(place.get('distance'))
+    log.info(f"BOM place at {latitude},{longitude} is {place.get('name')} ({place['id']}), distance {distance} m")
+
+    information = json.get('coordinate_information') or {}
+    grid = (information.get('gridcells') or {}).get('forecast') or {}
+    if grid.get('x') is None or grid.get('y') is None:
+        return place['id'], None
+    return place['id'], {
+        'x': grid['x'],
+        'y': grid['y'],
+        'timezone': information.get('timezone'),
+        'preferred': distance is not None and distance > MAX_PLACE_GRID_DISTANCE_M,
+    }
 
 
 def place_details(http, place_id):
@@ -148,7 +167,8 @@ def _update_hints(ctx, place_id, place):
     ctx.set_hint('bom_place_id', place_id)
     ctx.set_hint('name', place.get('name'))
     ctx.set_hint('state', state.get('abbrev') if isinstance(state, dict) else state)
-    ctx.set_hint('timezone', place.get('timezone'))
+    coordinate_grid = ctx.hint('bom_coordinate_grid') or {}
+    ctx.set_hint('timezone', (coordinate_grid.get('preferred') and coordinate_grid.get('timezone')) or place.get('timezone'))
     ctx.set_hint('bom_station_id', str((hierarchy.get('nearest') or {}).get('id') or '') or None)
     ctx.set_hint('precis_aac', _aac(hierarchy, 'precis_fcst'))
     ctx.set_hint('public_district_aac', _aac(hierarchy, 'public_district'))
@@ -346,6 +366,32 @@ def _forecast(ctx, place, daily_json, precis_json, text_jsons, astro_json):
     }
 
 
+# FORECAST GRID
+
+def _forecast_grids(place, coordinate_grid):
+    """
+    The grid cells to get the forecast for, best first: the place's, and the one at the coordinates (if known, and
+    different) - which comes first if the place is far from them
+    """
+    grids = [place['gridcells']['forecast']]
+    if coordinate_grid and (coordinate_grid['x'], coordinate_grid['y']) != (grids[0].get('x'), grids[0].get('y')):
+        grids.insert(0 if coordinate_grid.get('preferred') else 1, coordinate_grid)
+    return grids
+
+
+def _grid_forecast(http, kind, grids, params, ttl):
+    """
+    The forecast of this kind (daily, 1hourly...) from the first of the grid cells that has one
+    """
+    for i, grid in enumerate(grids):
+        try:
+            return _get(http, f"forecasts/{kind}/{grid['x']}/{grid['y']}", params, ttl)
+        except HttpError as inst:
+            if inst.status != 404 or i == len(grids) - 1:
+                raise
+            log.warning(f"No {kind} forecast for grid {grid['x']},{grid['y']} - trying the next")
+
+
 # HOURLY
 
 # How many hours of the hourly forecast to keep
@@ -453,12 +499,13 @@ def fetch(ctx, sections):
     http = ctx.http
     place_id = ctx.hint('bom_place_id')
     if not place_id:
-        place_id = place_at(http, ctx.latitude, ctx.longitude)
+        place_id, coordinate_grid = place_at(http, ctx.latitude, ctx.longitude)
+        ctx.set_hint('bom_coordinate_grid', coordinate_grid)
     place = place_details(http, place_id)
     _update_hints(ctx, place_id, place)
     hierarchy = place.get('location_hierarchy') or {}
-    grid = place['gridcells']['forecast']
-    log.info(f"BOM place {place.get('name')} ({place_id}): grid {grid.get('x')},{grid.get('y')}, "
+    grids = _forecast_grids(place, ctx.hint('bom_coordinate_grid'))
+    log.info(f"BOM place {place.get('name')} ({place_id}): grid {grids[0].get('x')},{grids[0].get('y')}, "
              f"station {hierarchy['nearest'].get('name')} ({hierarchy['nearest']['id']}), precis area {ctx.hint('precis_aac')}")
 
     def get_observations():
@@ -468,7 +515,7 @@ def fetch(ctx, sections):
     def get_forecast():
         coordinate = place.get('coordinate') or {}
         precis_aac = ctx.hint('precis_aac')
-        tasks = {'daily': lambda: _get(http, f"forecasts/daily/{grid['x']}/{grid['y']}", {'timezone': ctx.timezone_name}, TTL['daily'])}
+        tasks = {'daily': lambda: _grid_forecast(http, 'daily', grids, {'timezone': ctx.timezone_name}, TTL['daily'])}
         if precis_aac:
             tasks['precis'] = lambda: _optional(http, 'precis texts', 'forecasts/texts', {'aac': precis_aac, 'timezone': ctx.timezone_name}, TTL['texts'])
         for i, aacs in enumerate(_text_aac_groups(ctx)):
@@ -494,12 +541,16 @@ def fetch(ctx, sections):
     def get_hourly():
         params = {'timezone': ctx.timezone_name}
         done = parallel({
-            'hourly': lambda: _get(http, f"forecasts/1hourly/{grid['x']}/{grid['y']}", params, TTL['hourly']),
-            '3hourly': lambda: _optional(http, '3 hourly forecast', f"forecasts/3hourly/{grid['x']}/{grid['y']}", params, TTL['hourly']),
+            'hourly': lambda: _grid_forecast(http, '1hourly', grids, params, TTL['hourly']),
+            '3hourly': lambda: _grid_forecast(http, '3hourly', grids, params, TTL['hourly']),
         })
         if isinstance(done['hourly'], Exception):
             raise done['hourly']
-        return _hourly(ctx, done['hourly'], done['3hourly'])
+        three_hourly = done['3hourly']
+        if isinstance(three_hourly, Exception):
+            log.warning(f'Could not get 3 hourly forecast from the BOM new API: {three_hourly}')
+            three_hourly = None
+        return _hourly(ctx, done['hourly'], three_hourly)
 
     getters = {'observations': get_observations, 'forecast': get_forecast, 'warnings': get_warnings, 'hourly': get_hourly}
     results = {}
