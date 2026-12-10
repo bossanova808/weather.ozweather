@@ -115,3 +115,31 @@ msgstr ""
 msgctxt "#32213"
 msgid "Troubleshooting"
 msgstr ""
+
+msgctxt "#32214"
+msgid "Weather data source"
+msgstr ""
+
+msgctxt "#32215"
+msgid "Force a specific weather data source (normally Automatic)"
+msgstr ""
+
+msgctxt "#32216"
+msgid "Automatic"
+msgstr ""
+
+msgctxt "#32217"
+msgid "BOM - new API"
+msgstr ""
+
+msgctxt "#32218"
+msgid "BOM - classic API"
+msgstr ""
+
+msgctxt "#32219"
+msgid "BOM - FTP"
+msgstr ""
+
+msgctxt "#32220"
+msgid "Open-Meteo"
+msgstr ""
