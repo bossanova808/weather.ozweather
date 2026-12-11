@@ -53,6 +53,8 @@ TTL = {
 # A place found from coordinates, but further than this from them, isn't used for the forecast - the grid cell at the
 # coordinates is (as the BOM website does)
 MAX_PLACE_GRID_DISTANCE_M = 12000
+# Kept as the coordinates' grid when the BOM gives none, so it isn't looked up again every time
+NO_COORDINATE_GRID = {'x': None, 'y': None, 'preferred': False}
 
 # Observations older than this are unusable (the station may have stopped reporting)
 MAX_OBSERVATIONS_AGE = datetime.timedelta(minutes=60)
@@ -374,7 +376,8 @@ def _forecast_grids(place, coordinate_grid):
     different) - which comes first if the place is far from them
     """
     grids = [place['gridcells']['forecast']]
-    if coordinate_grid and (coordinate_grid['x'], coordinate_grid['y']) != (grids[0].get('x'), grids[0].get('y')):
+    if coordinate_grid and coordinate_grid.get('x') is not None and coordinate_grid.get('y') is not None \
+            and (coordinate_grid['x'], coordinate_grid['y']) != (grids[0].get('x'), grids[0].get('y')):
         grids.insert(0 if coordinate_grid.get('preferred') else 1, coordinate_grid)
     return grids
 
@@ -500,7 +503,13 @@ def fetch(ctx, sections):
     place_id = ctx.hint('bom_place_id')
     if not place_id:
         place_id, coordinate_grid = place_at(http, ctx.latitude, ctx.longitude)
-        ctx.set_hint('bom_coordinate_grid', coordinate_grid)
+        ctx.set_hint('bom_coordinate_grid', coordinate_grid or dict(NO_COORDINATE_GRID))
+    elif not ctx.hint('bom_coordinate_grid'):
+        # A place saved before the coordinates' grid was kept - look that up once, keeping the saved place
+        try:
+            ctx.set_hint('bom_coordinate_grid', place_at(http, ctx.latitude, ctx.longitude)[1] or dict(NO_COORDINATE_GRID))
+        except Exception as inst:
+            log.warning(f'Could not find the forecast grid at {ctx.latitude},{ctx.longitude}: {inst}')
     place = place_details(http, place_id)
     _update_hints(ctx, place_id, place)
     hierarchy = place.get('location_hierarchy') or {}
