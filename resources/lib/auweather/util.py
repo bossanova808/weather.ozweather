@@ -27,7 +27,10 @@ except ImportError:  # pragma: no cover - depends on the environment
 def get_timezone(name):
     if _pytz is not None:
         return _pytz.timezone(name)
-    import zoneinfo  # noqa - Python 3.9+
+    try:
+        import zoneinfo  # noqa - Python 3.9+
+    except ImportError:  # pragma: no cover - Python 3.8 without pytz
+        raise RuntimeError('Timezones need pytz, or Python 3.9+')
     return zoneinfo.ZoneInfo(name)
 
 

@@ -9,6 +9,7 @@ associate the data with promoting goods/services or advertising; developers shou
 """
 
 import datetime
+import time
 import xml.etree.ElementTree as ElementTree
 
 from ..util import log, distance_km, round_or_none, uv_category, to_number
@@ -68,12 +69,14 @@ def fetch(ctx, sections):
         if (location.findtext('status') or '').strip().lower() != 'ok':
             raise RuntimeError(f'ARPANSA site {site} is unavailable')
         # utcdatetime is e.g. 2026/12/10 05:16
-        time = datetime.datetime.strptime(location.findtext('utcdatetime').strip(), '%Y/%m/%d %H:%M').replace(tzinfo=datetime.timezone.utc)
-        if ctx.now_utc - time > MAX_AGE:
-            raise RuntimeError(f'ARPANSA site {site} reading is stale ({time})')
+        # (time.strptime, as datetime.strptime can raise TypeError after its first use in a Kodi session)
+        reading_time = datetime.datetime(*time.strptime(location.findtext('utcdatetime').strip(), '%Y/%m/%d %H:%M')[:6],
+                                         tzinfo=datetime.timezone.utc)
+        if ctx.now_utc - reading_time > MAX_AGE:
+            raise RuntimeError(f'ARPANSA site {site} reading is stale ({reading_time})')
         index = round_or_none(location.findtext('index'), 1)
         if to_number(index) is None:
             raise RuntimeError(f'No UV index for ARPANSA site {site}')
-        return {'uv_now': {'index': index, 'category': uv_category(index), 'time': time.astimezone(ctx.tz),
+        return {'uv_now': {'index': index, 'category': uv_category(index), 'time': reading_time.astimezone(ctx.tz),
                            'site': site, 'distance_km': round(distance, 1)}}
     raise RuntimeError(f'ARPANSA site {site} is not in the data')

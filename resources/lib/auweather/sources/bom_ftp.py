@@ -11,6 +11,7 @@ works from just a latitude/longitude.
 """
 
 import datetime
+import time
 import re
 import xml.etree.ElementTree as ElementTree
 
@@ -235,8 +236,9 @@ def _uv_alert(text, local_date, tz):
         return None, None, None
 
     def at(time_text):
-        time = datetime.datetime.strptime(time_text.replace(' ', '').upper(), '%I:%M%p').time()
-        return local_datetime(local_date, tz, time.hour, time.minute)
+        # (time.strptime, as datetime.strptime can raise TypeError after its first use in a Kodi session)
+        parsed = time.strptime(time_text.replace(' ', '').upper(), '%I:%M%p')
+        return local_datetime(local_date, tz, parsed.tm_hour, parsed.tm_min)
 
     return at(match.group(1)), at(match.group(2)), int(match.group(3))
 

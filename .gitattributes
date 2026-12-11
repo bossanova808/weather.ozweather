@@ -6,3 +6,4 @@
 .coderabbit.yaml export-ignore
 *.pyc export-ignore
 *.pyo export-ignore
+resources/lib/bom/bom_radar_scrape_latest.py export-ignore

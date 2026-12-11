@@ -13,7 +13,7 @@ radar_page = "http://reg.bom.gov.au/australia/radar/about/radar_site_info.shtml"
 # Needed to bypass the BOM's stupid web scraping filter
 headers = {'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0'}
 
-r = requests.get(radar_page, headers=headers)
+r = requests.get(radar_page, headers=headers, timeout=30)
 soup = BeautifulSoup(r.text, 'html.parser')
 
 content = soup.find(id="content")
@@ -32,7 +32,7 @@ for anchor in anchors[:-1]:
     python_var += f'    # {radar_page}\n'
     javascript_var += f'    // {radar_page}\n'
 
-    r = requests.get(radar_page, headers=headers)
+    r = requests.get(radar_page, headers=headers, timeout=30)
     soup = BeautifulSoup(r.text, 'html.parser')
 
     site_infos = soup.find_all('div', class_='site-info')
