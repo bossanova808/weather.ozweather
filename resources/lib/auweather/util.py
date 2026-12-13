@@ -7,6 +7,7 @@ import concurrent.futures
 import datetime
 import logging
 import math
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 log = logging.getLogger('auweather')
 
@@ -100,6 +101,21 @@ def round_or_none(value, digits=None):
     if value is None:
         return None
     return round(value, digits) if digits else int(round(value))
+
+
+def round_bom_temp(value):
+    """
+    Round a forecast temperature to an int as the BOM website does: judged on the first decimal place (the rest are
+    ignored), with .5 going to the odd integer (17.5 -> 17, 32.5 -> 33) - None stays None
+    """
+    value = to_number(value)
+    if value is None:
+        return None
+    tenths = Decimal(str(value)).quantize(Decimal('0.1'), rounding=ROUND_DOWN)
+    if abs(tenths % 1) == Decimal('0.5'):
+        lower = math.floor(tenths)
+        return lower if lower % 2 else lower + 1
+    return int(tenths.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
 def first_not_none(*values):

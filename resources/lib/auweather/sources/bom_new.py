@@ -15,8 +15,8 @@ from urllib.parse import quote
 from ..http import HttpError
 from ..icons import bom_icon_code_to_descriptor
 from ..models import new_day, new_hour, new_observations, new_warning
-from ..util import (log, parse_time, mps_to_kmh, degrees_to_compass, first_not_none, parallel, round_or_none, to_number,
-                    uv_category)
+from ..util import (log, parse_time, mps_to_kmh, degrees_to_compass, first_not_none, parallel, round_or_none, round_bom_temp,
+                    to_number, uv_category)
 
 SOURCE_ID = 'bom_new'
 NAME = 'BOM new API'
@@ -347,8 +347,8 @@ def _forecast(ctx, place, daily_json, precis_json, text_jsons, astro_json):
             short_text=_weather_texts(precis_items[0]).get('precis_text') if precis_items else None,
             extended_text=_pick_extended_text(text_items),
             descriptor=bom_icon_code_to_descriptor((surf_air.get('weather') or {}).get('icon_code')),
-            temp_max=round_or_none(surf_air.get('temp_max_cel')),
-            temp_min=round_or_none(surf_air.get('temp_min_cel')),
+            temp_max=round_bom_temp(surf_air.get('temp_max_cel')),
+            temp_min=round_bom_temp(surf_air.get('temp_min_cel')),
             rain_chance=round_or_none(precip.get('any_probability_percent')),
             rain_min=None if rain_high is None else max(0, int(to_number(rain_low) // 1)),
             rain_max=None if rain_high is None else max(0, round_or_none(rain_high)),
