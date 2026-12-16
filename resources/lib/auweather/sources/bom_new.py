@@ -31,9 +31,10 @@ HEADERS = {
     'Referer': 'https://www.bom.gov.au/',
 }
 
-# Place details - only nearby stations that actually measure temperature
+# Place details - only nearby stations that actually measure temperature.  Not match_coastal_status, as that can skip
+# the closest station (e.g. Essendon Airport for Ascot Vale, which the BOM website does use)
 PLACE_DETAILS_PARAMS = {
-    'filter': 'nearby_type:bom_stn,elevation:300,capability:SENSOR_TEMPERATURE_DB,match_coastal_status:true',
+    'filter': 'nearby_type:bom_stn,elevation:300,capability:SENSOR_TEMPERATURE_DB',
     'radius': 100000,
     'nearby_limit': 10,
 }
@@ -243,7 +244,8 @@ def _observations(json, station):
         pressure=round_or_none(first_not_none(pressure.get('msl_hpa'), pressure.get('qnh_hpa')), 1),
         wind_kmh=mps_to_kmh(first_not_none(wind.get('speed_10m_mps'), wind.get('speed_10m_avg_mps'))),
         wind_dir=wind.get('dirn_10m_ord') or degrees_to_compass(wind.get('dirn_10m_deg_t')),
-        gust_kmh=mps_to_kmh(first_not_none(wind.get('gust_speed_10m_max_mps'), wind.get('gust_speed_10m_mps'))),
+        # The current gust, as the BOM website shows - 'max' is a running peak, so only used if there's no current one
+        gust_kmh=mps_to_kmh(first_not_none(wind.get('gust_speed_10m_mps'), wind.get('gust_speed_10m_max_mps'))),
         rain_since_9am=round_or_none((obs.get('precip') or {}).get('since_0900lct_total_mm'), 1),
     )
 
