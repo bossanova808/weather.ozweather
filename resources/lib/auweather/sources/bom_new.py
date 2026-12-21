@@ -59,6 +59,8 @@ NO_COORDINATE_GRID = {'x': None, 'y': None, 'preferred': False}
 
 # Observations older than this are unusable (the station may have stopped reporting)
 MAX_OBSERVATIONS_AGE = datetime.timedelta(minutes=60)
+# The BOM can stamp an observation at the next ten-minute boundary, ahead of the clock
+MAX_OBSERVATIONS_FUTURE_SKEW = datetime.timedelta(minutes=12)
 # How many nearby stations to try, if the nearest station has no usable observations
 MAX_NEARBY_STATIONS = 3
 
@@ -186,7 +188,7 @@ def _usable_observations(json, now_utc):
     temp = (obs.get('temp') or {}).get('dry_bulb_1min_cel')
     observed = parse_time(obs.get('datetime_utc'))
     return (to_number(temp) is not None and observed is not None
-            and datetime.timedelta(minutes=-5) <= now_utc - observed <= MAX_OBSERVATIONS_AGE)
+            and -MAX_OBSERVATIONS_FUTURE_SKEW <= now_utc - observed <= MAX_OBSERVATIONS_AGE)
 
 
 def _station_number(station_id):
@@ -474,6 +476,14 @@ def _hourly(ctx, hourly_json, three_hourly_json):
 
 # WARNINGS
 
+# The BOM's warning type codes (as on its website's warnings page):
+#   WBU bushwalkers weather alert, WCH coastal hazard, WFW fire weather, WFL flood, WFT flood watch, WFR frost,
+#   WHS hazardous surf, WHW heatwave, WMS marine wind, WOW ocean wind, WRW road weather alert,
+#   WST (or STW) severe thunderstorm, WSW (or SWW) severe weather, WSG sheep graziers, WTC tropical cyclone, WTW tsunami
+# Those for the sea or the coast as a whole, flagged as marine (codes starting WM are too)
+MARINE_WARNING_TYPES = {'WOW', 'WHS', 'WCH'}
+
+
 def _warnings(json, now_utc):
     warnings = []
     for warning in (json or {}).get('warnings') or []:
@@ -492,8 +502,8 @@ def _warnings(json, now_utc):
             severity=warning.get('severity_code'),
             issued=parse_time(first_not_none(warning.get('issue_datetime_utc'), warning.get('issue_time'))),
             expires=expires,
-            # Marine & ocean warnings (e.g. 'Marine Wind Warning' for a whole coast)
-            marine='marine' in title.lower() or warning_type.upper().startswith('WM') or warning_type.upper() == 'WOW',
+            # Marine, ocean & coastal warnings (e.g. 'Marine Wind Warning' for a whole coast)
+            marine='marine' in title.lower() or warning_type.upper().startswith('WM') or warning_type.upper() in MARINE_WARNING_TYPES,
         ))
     return warnings
 
