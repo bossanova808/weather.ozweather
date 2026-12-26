@@ -27,7 +27,7 @@
 - Choose the observation station and wind gust the way the BOM website does
 - Accept observations the BOM stamps slightly ahead of the clock, rather than switching to a nearby station
 - Leave hazardous surf and coastal hazard warnings out of the outlook, like marine wind warnings
-- Fix the weather and radar not updating after a radar image download was interrupted
+- Fix the weather and radar not updating after a radar image or background download was interrupted
     	</news>
 	</extension>
 </addon>
