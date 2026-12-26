@@ -199,13 +199,18 @@ def build_images(radar_code, path, loop_path):
     Logger.debug("Backgrounds path: " + path)
 
     Logger.info("Deleting any radar overlays older than an hour, that's long enough to see what has passed plus not take too long to loop")
-    current_files = glob.glob(loop_path + "/*.png")
-    for count, file in enumerate(current_files):
-        filetime = os.path.getmtime(file)
-        time_ago = time.time() - (1 * 60 * 60)
-        if filetime < time_ago:
-            os.remove(file)
-            Logger.debug("Deleted aged radar image " + str(os.path.basename(file)))
+    # (including any .png.tmp files left behind by an interrupted download, e.g. Kodi killed or power lost)
+    time_ago = time.time() - (1 * 60 * 60)
+    _, current_files = xbmcvfs.listdir(loop_path)
+    for file in current_files:
+        if not file.endswith((".png", ".png.tmp")):
+            continue
+        file_path = os.path.join(loop_path, file)
+        if xbmcvfs.Stat(file_path).st_mtime() < time_ago:
+            if xbmcvfs.delete(file_path):
+                Logger.debug("Deleted aged radar image " + file)
+            else:
+                Logger.warning("Could not delete aged radar image " + file)
 
     # rename the currently kept radar backgrounds to prevent Kodi caching from displaying stale images
     current_files = glob.glob(loop_path + "/*.png")
